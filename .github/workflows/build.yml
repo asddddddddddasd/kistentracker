@@ -1,0 +1,475 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Write source files
+        run: |
+          mkdir -p '.'
+          cat > 'build.gradle' <<'EOF_RANDY'
+          plugins {
+          	id 'net.fabricmc.fabric-loom' version '1.19-SNAPSHOT'
+          }
+
+          repositories {
+          	mavenCentral()
+          }
+
+          dependencies {
+          	minecraft 'com.mojang:minecraft:26.3'
+          	implementation 'net.fabricmc:fabric-loader:0.20.1'
+          	implementation 'net.fabricmc.fabric-api:fabric-api:0.169.0+26.3'
+
+          	testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+          	testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.4'
+          }
+
+          processResources {
+          	def version = project.version
+          	inputs.property 'version', version
+          	filesMatching('fabric.mod.json') {
+          		expand 'version': version
+          	}
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+          	options.release = 25
+          	options.encoding = 'UTF-8'
+          }
+
+          test {
+          	useJUnitPlatform()
+          }
+          EOF_RANDY
+          mkdir -p '.'
+          cat > 'gradle.properties' <<'EOF_RANDY'
+          org.gradle.jvmargs=-Xmx2G
+          version=1.0.0
+          group=de.randychests
+          EOF_RANDY
+          mkdir -p '.'
+          cat > 'settings.gradle' <<'EOF_RANDY'
+          pluginManagement {
+          	repositories {
+          		maven { url = 'https://maven.fabricmc.net/' }
+          		mavenCentral()
+          		gradlePluginPortal()
+          	}
+          }
+          rootProject.name = 'randymc-chests'
+          EOF_RANDY
+          mkdir -p 'src/main/java/de/randychests'
+          cat > 'src/main/java/de/randychests/RandyChestsClient.java' <<'EOF_RANDY'
+          package de.randychests;
+
+          import com.mojang.blaze3d.platform.InputConstants;
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+          import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+          import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
+          import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+          import net.fabricmc.loader.api.FabricLoader;
+          import net.minecraft.client.KeyMapping;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.gui.GuiGraphicsExtractor;
+          import net.minecraft.client.gui.screens.inventory.ContainerScreen;
+          import net.minecraft.client.multiplayer.ServerData;
+          import net.minecraft.client.renderer.Camera;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.resources.Identifier;
+          import net.minecraft.util.ARGB;
+          import net.minecraft.world.level.block.BarrelBlock;
+          import net.minecraft.world.level.block.Block;
+          import net.minecraft.world.level.block.ChestBlock;
+          import net.minecraft.world.level.block.EnderChestBlock;
+          import net.minecraft.world.phys.BlockHitResult;
+          import net.minecraft.world.phys.HitResult;
+          import net.minecraft.core.BlockPos;
+          import net.minecraft.world.phys.Vec3;
+          import org.slf4j.Logger;
+          import org.slf4j.LoggerFactory;
+
+          import java.io.IOException;
+          import java.util.List;
+          import java.util.Locale;
+
+          public final class RandyChestsClient implements ClientModInitializer {
+          	private static final Logger LOGGER = LoggerFactory.getLogger("randymc-chests");
+          	private static final double RADIUS = 250.0;
+          	private static final int MAX_WAYPOINTS = 40;
+          	private static final int OPEN_TIMEOUT_TICKS = 60;
+
+          	private final KeyMapping.Category category =
+          			KeyMapping.Category.register(Identifier.fromNamespaceAndPath("randymc-chests", "keys"));
+
+          	private SpotStore store;
+          	private boolean visible = true;
+          	private boolean recording = true;
+          	private BlockPos pending;
+          	private int pendingTicks;
+
+          	private KeyMapping showKey;
+          	private KeyMapping recordKey;
+          	private KeyMapping addKey;
+          	private KeyMapping removeKey;
+
+          	@Override
+          	public void onInitializeClient() {
+          		store = new SpotStore(FabricLoader.getInstance().getConfigDir().resolve("randymc-chests.json"));
+          		try {
+          			store.load();
+          		} catch (IOException e) {
+          			LOGGER.error("Could not load chest spots", e);
+          		}
+
+          		showKey = key("waypoints", InputConstants.KEY_H);
+          		recordKey = key("recording", InputConstants.KEY_J);
+          		addKey = key("add", InputConstants.KEY_K);
+          		removeKey = key("remove", InputConstants.KEY_U);
+
+          		UseBlockCallback.EVENT.register((player, world, hand, hit) -> {
+          			if (recording && isRandyMc(Minecraft.getInstance())) {
+          				Block block = world.getBlockState(hit.getBlockPos()).getBlock();
+          				if (block instanceof ChestBlock || block instanceof BarrelBlock || block instanceof EnderChestBlock) {
+          					pending = hit.getBlockPos().immutable();
+          					pendingTicks = OPEN_TIMEOUT_TICKS;
+          				}
+          			}
+          			return net.minecraft.world.InteractionResult.PASS;
+          		});
+
+          		ClientTickEvents.END_CLIENT_TICK.register(this::tick);
+          		HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("randymc-chests", "waypoints"),
+          				(graphics, tickCounter) -> render(graphics));
+          	}
+
+          	private KeyMapping key(String name, int code) {
+          		return KeyMappingHelper.registerKeyMapping(new KeyMapping("key.randymc-chests." + name,
+          				InputConstants.Type.KEYBOARD, code, category));
+          	}
+
+          	private static boolean isRandyMc(Minecraft client) {
+          		ServerData server = client.getCurrentServer();
+          		return server != null && server.ip.toLowerCase(Locale.ROOT).contains("randymc");
+          	}
+
+          	private static String worldId(Minecraft client) {
+          		return client.level.dimension().location().toString();
+          	}
+
+          	private void tick(Minecraft client) {
+          		if (client.player == null || client.level == null || !isRandyMc(client)) {
+          			pending = null;
+          			return;
+          		}
+
+          		// A click only counts once the server really opened the chest.
+          		if (pending != null) {
+          			if (client.screen instanceof ContainerScreen) {
+          				record(client, pending);
+          				pending = null;
+          			} else if (--pendingTicks <= 0) {
+          				pending = null;
+          			}
+          		}
+
+          		while (showKey.consumeClick()) {
+          			visible = !visible;
+          			message(client, "Waypoints " + (visible ? "an" : "aus"));
+          		}
+          		while (recordKey.consumeClick()) {
+          			recording = !recording;
+          			pending = null;
+          			message(client, "Aufzeichnung " + (recording ? "an" : "aus"));
+          		}
+          		while (addKey.consumeClick()) {
+          			if (client.hitResult instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK) {
+          				record(client, hit.getBlockPos());
+          			} else {
+          				message(client, "Schau dafür einen Block an");
+          			}
+          		}
+          		while (removeKey.consumeClick()) {
+          			removeNearest(client);
+          		}
+          	}
+
+          	private void record(Minecraft client, BlockPos pos) {
+          		String world = worldId(client);
+          		boolean isNew = store.record(world, pos.getX(), pos.getY(), pos.getZ(), System.currentTimeMillis());
+          		save();
+          		message(client, (isNew ? "Neuer Kisten-Spot gespeichert" : "Bekannter Kisten-Spot") + " (" + store.count(world) + " gesamt)");
+          	}
+
+          	private void removeNearest(Minecraft client) {
+          		List<SpotStore.Spot> near = store.nearest(worldId(client),
+          				client.player.getX(), client.player.getY(), client.player.getZ(), 6.0, 1);
+          		if (near.isEmpty()) {
+          			message(client, "Kein Spot im Umkreis von 6 Blöcken");
+          			return;
+          		}
+          		store.remove(near.get(0));
+          		save();
+          		message(client, "Spot gelöscht");
+          	}
+
+          	private void save() {
+          		try {
+          			store.save();
+          		} catch (IOException e) {
+          			LOGGER.error("Could not save chest spots", e);
+          		}
+          	}
+
+          	private static void message(Minecraft client, String text) {
+          		client.player.sendSystemMessage(Component.literal(text));
+          	}
+
+          	private void render(GuiGraphicsExtractor graphics) {
+          		Minecraft client = Minecraft.getInstance();
+          		if (!visible || client.player == null || client.level == null || !isRandyMc(client)) {
+          			return;
+          		}
+          		Camera camera = client.gameRenderer.getCamera();
+          		Vec3 eye = camera.getPosition();
+          		Vec3 forward = Vec3.directionFromRotation(camera.getXRot(), camera.getYRot());
+          		int width = graphics.guiWidth();
+          		int height = graphics.guiHeight();
+          		int white = ARGB.white(255);
+          		long now = System.currentTimeMillis();
+
+          		List<SpotStore.Spot> near = store.nearest(worldId(client), eye.x, eye.y, eye.z, RADIUS, MAX_WAYPOINTS);
+          		// Farthest first, so the closest label ends up on top.
+          		for (int i = near.size() - 1; i >= 0; i--) {
+          			SpotStore.Spot spot = near.get(i);
+          			Vec3 target = new Vec3(spot.x + 0.5, spot.y + 0.5, spot.z + 0.5);
+          			Vec3 offset = target.subtract(eye);
+          			if (offset.dot(forward) <= 0.1) {
+          				continue;
+          			}
+          			Vec3 screen = client.gameRenderer.projectPointToScreen(target);
+          			if (screen == null || Math.abs(screen.x) > 1.0 || Math.abs(screen.y) > 1.0) {
+          				continue;
+          			}
+          			int x = (int) ((screen.x + 1.0) * 0.5 * width);
+          			int y = (int) ((1.0 - screen.y) * 0.5 * height);
+          			long minutes = Math.max(0L, (now - spot.lastOpened) / 60000L);
+          			String age = minutes < 60 ? minutes + "min" : minutes < 1440 ? minutes / 60 + "h" : minutes / 1440 + "d";
+          			String label = Math.round(offset.length()) + "m | vor " + age;
+          			int textWidth = client.font.width(label);
+
+          			graphics.fill(x - 3, y - 3, x + 3, y + 3, ARGB.color(255, 0, 0, 0));
+          			graphics.fill(x - 2, y - 2, x + 2, y + 2, ARGB.color(255, 255, 170, 0));
+          			graphics.fill(x - textWidth / 2 - 2, y + 5, x + textWidth / 2 + 2, y + 16, ARGB.color(144, 0, 0, 0));
+          			graphics.text(client.font, label, x - textWidth / 2, y + 7, white);
+          		}
+          	}
+          }
+          EOF_RANDY
+          mkdir -p 'src/main/java/de/randychests'
+          cat > 'src/main/java/de/randychests/SpotStore.java' <<'EOF_RANDY'
+          package de.randychests;
+
+          import com.google.gson.Gson;
+          import com.google.gson.GsonBuilder;
+          import com.google.gson.JsonParseException;
+
+          import java.io.IOException;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import java.nio.file.StandardCopyOption;
+          import java.util.ArrayList;
+          import java.util.Comparator;
+          import java.util.List;
+
+          /** Chest spots and their file. Contains no Minecraft classes, so it can be unit tested. */
+          public final class SpotStore {
+          	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+
+          	public static final class Spot {
+          		public String world;
+          		public int x;
+          		public int y;
+          		public int z;
+          		public int opened;
+          		public long lastOpened;
+
+          		public double distanceSq(double px, double py, double pz) {
+          			double dx = x + 0.5 - px;
+          			double dy = y + 0.5 - py;
+          			double dz = z + 0.5 - pz;
+          			return dx * dx + dy * dy + dz * dz;
+          		}
+          	}
+
+          	private final Path file;
+          	private final List<Spot> spots = new ArrayList<>();
+
+          	public SpotStore(Path file) {
+          		this.file = file;
+          	}
+
+          	public void load() throws IOException {
+          		spots.clear();
+          		if (!Files.exists(file)) {
+          			return;
+          		}
+          		try {
+          			Spot[] loaded = GSON.fromJson(Files.readString(file), Spot[].class);
+          			if (loaded != null) {
+          				for (Spot spot : loaded) {
+          					if (spot != null && spot.world != null) {
+          						spots.add(spot);
+          					}
+          				}
+          			}
+          		} catch (JsonParseException e) {
+          			// Keep the damaged file instead of overwriting it on the next save.
+          			Files.move(file, file.resolveSibling(file.getFileName() + ".broken"), StandardCopyOption.REPLACE_EXISTING);
+          			throw new IOException("Damaged chest file was renamed", e);
+          		}
+          	}
+
+          	public void save() throws IOException {
+          		Files.createDirectories(file.getParent());
+          		Path temp = file.resolveSibling(file.getFileName() + ".tmp");
+          		Files.writeString(temp, GSON.toJson(spots));
+          		Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
+          	}
+
+          	/** Returns true when the spot was new. */
+          	public boolean record(String world, int x, int y, int z, long now) {
+          		for (Spot spot : spots) {
+          			if (spot.x == x && spot.y == y && spot.z == z && spot.world.equals(world)) {
+          				spot.opened++;
+          				spot.lastOpened = now;
+          				return false;
+          			}
+          		}
+          		Spot spot = new Spot();
+          		spot.world = world;
+          		spot.x = x;
+          		spot.y = y;
+          		spot.z = z;
+          		spot.opened = 1;
+          		spot.lastOpened = now;
+          		spots.add(spot);
+          		return true;
+          	}
+
+          	public List<Spot> nearest(String world, double x, double y, double z, double radius, int limit) {
+          		return spots.stream()
+          				.filter(s -> s.world.equals(world) && s.distanceSq(x, y, z) <= radius * radius)
+          				.sorted(Comparator.comparingDouble(s -> s.distanceSq(x, y, z)))
+          				.limit(limit)
+          				.toList();
+          	}
+
+          	public boolean remove(Spot spot) {
+          		return spots.remove(spot);
+          	}
+
+          	public int count(String world) {
+          		return (int) spots.stream().filter(s -> s.world.equals(world)).count();
+          	}
+          }
+          EOF_RANDY
+          mkdir -p 'src/main/resources'
+          cat > 'src/main/resources/fabric.mod.json' <<'EOF_RANDY'
+          {
+            "schemaVersion": 1,
+            "id": "randymc-chests",
+            "version": "${version}",
+            "name": "RandyMC Chests",
+            "description": "Merkt sich selbst geöffnete Kisten auf RandyMC und zeigt die Fundorte als Waypoints.",
+            "license": "MIT",
+            "environment": "client",
+            "entrypoints": { "client": ["de.randychests.RandyChestsClient"] },
+            "depends": {
+              "fabricloader": ">=0.19.5",
+              "minecraft": "~26.3",
+              "java": ">=25",
+              "fabric-api": "*"
+            }
+          }
+          EOF_RANDY
+          mkdir -p 'src/test/java/de/randychests'
+          cat > 'src/test/java/de/randychests/SpotStoreTest.java' <<'EOF_RANDY'
+          package de.randychests;
+
+          import org.junit.jupiter.api.Test;
+          import org.junit.jupiter.api.io.TempDir;
+
+          import java.io.IOException;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+
+          import static org.junit.jupiter.api.Assertions.*;
+
+          class SpotStoreTest {
+          	@TempDir
+          	Path dir;
+
+          	@Test
+          	void sameChestIsStoredOnce() {
+          		SpotStore store = new SpotStore(dir.resolve("a.json"));
+          		assertTrue(store.record("w", 1, 2, 3, 10));
+          		assertFalse(store.record("w", 1, 2, 3, 20));
+          		assertEquals(1, store.count("w"));
+          		assertEquals(2, store.nearest("w", 1, 2, 3, 5, 5).get(0).opened);
+          	}
+
+          	@Test
+          	void survivesRestart() throws IOException {
+          		Path file = dir.resolve("config/a.json");
+          		SpotStore store = new SpotStore(file);
+          		store.record("w", -5, 64, 9, 10);
+          		store.save();
+          		SpotStore again = new SpotStore(file);
+          		again.load();
+          		assertEquals(-5, again.nearest("w", -5, 64, 9, 5, 5).get(0).x);
+          	}
+
+          	@Test
+          	void filtersWorldAndRadiusAndSorts() {
+          		SpotStore store = new SpotStore(dir.resolve("a.json"));
+          		store.record("w", 20, 0, 0, 1);
+          		store.record("w", 5, 0, 0, 1);
+          		store.record("w", 900, 0, 0, 1);
+          		store.record("other", 1, 0, 0, 1);
+          		var near = store.nearest("w", 0, 0, 0, 100, 10);
+          		assertEquals(2, near.size());
+          		assertEquals(5, near.get(0).x);
+          		assertTrue(store.remove(near.get(0)));
+          		assertEquals(20, store.nearest("w", 0, 0, 0, 100, 1).get(0).x);
+          	}
+
+          	@Test
+          	void damagedFileIsKept() throws IOException {
+          		Path file = dir.resolve("a.json");
+          		Files.writeString(file, "{broken");
+          		assertThrows(IOException.class, () -> new SpotStore(file).load());
+          		assertTrue(Files.exists(dir.resolve("a.json.broken")));
+          	}
+          }
+          EOF_RANDY
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: 'microsoft'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.8.2'
+      - name: Test and build
+        run: gradle build --stacktrace
+      - name: Publish jar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "build-${{ github.run_number }}-${{ github.run_attempt }}" build/libs/randymc-chests-1.0.0.jar --target "${{ github.sha }}" --title "RandyMC Chests (Build ${{ github.run_number }})" --notes "Minecraft 1.21.8, Fabric"
