@@ -80,7 +80,7 @@ jobs:
           import net.minecraft.client.gui.GuiGraphicsExtractor;
           import net.minecraft.client.gui.screens.Screen;
           import net.minecraft.client.multiplayer.ServerData;
-          import net.minecraft.client.Camera;
+          import net.minecraft.client.renderer.state.level.CameraRenderState;
           import net.minecraft.network.chat.Component;
           import net.minecraft.resources.Identifier;
           import net.minecraft.resources.ResourceKey;
@@ -241,11 +241,12 @@ jobs:
           		if (!visible || client.player == null || client.level == null || !isRandyMc(client)) {
           			return;
           		}
-          		Camera camera = client.gameRenderer.getCamera();
-          		Vec3 eye = camera.position();
-          		float pitch = camera.rotation().x;
-          		float yaw = camera.rotation().y;
-          		Vec3 forward = Vec3.directionFromRotation(pitch, yaw);
+          		CameraRenderState camera = client.gameRenderer.gameRenderState().levelRenderState.cameraRenderState;
+          		if (!camera.initialized) {
+          			return;
+          		}
+          		Vec3 eye = camera.pos;
+          		Vec3 forward = Vec3.directionFromRotation(camera.xRot, camera.yRot);
           		int width = graphics.guiWidth();
           		int height = graphics.guiHeight();
           		int white = ARGB.white(255);
@@ -480,4 +481,3 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: gh release create "build-${{ github.run_number }}-${{ github.run_attempt }}" build/libs/randymc-chests-1.0.0.jar --target "${{ github.sha }}" --title "RandyMC Chests (Build ${{ github.run_number }})" --notes "Minecraft 1.21.8, Fabric"
-
