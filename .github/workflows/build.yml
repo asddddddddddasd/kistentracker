@@ -78,11 +78,12 @@ jobs:
           import net.minecraft.client.KeyMapping;
           import net.minecraft.client.Minecraft;
           import net.minecraft.client.gui.GuiGraphicsExtractor;
-          import net.minecraft.client.gui.screens.inventory.ContainerScreen;
+          import net.minecraft.client.gui.screens.Screen;
           import net.minecraft.client.multiplayer.ServerData;
-          import net.minecraft.client.renderer.Camera;
+          import net.minecraft.client.Camera;
           import net.minecraft.network.chat.Component;
           import net.minecraft.resources.Identifier;
+          import net.minecraft.resources.ResourceKey;
           import net.minecraft.util.ARGB;
           import net.minecraft.world.level.block.BarrelBlock;
           import net.minecraft.world.level.block.Block;
@@ -159,8 +160,12 @@ jobs:
           		return server != null && server.ip.toLowerCase(Locale.ROOT).contains("randymc");
           	}
 
+          	private static String key(ResourceKey<?> key) {
+          		return key.identifier().toString();
+          	}
+
           	private static String worldId(Minecraft client) {
-          		return client.level.dimension().location().toString();
+          		return key(client.level.dimension());
           	}
 
           	private void tick(Minecraft client) {
@@ -171,7 +176,7 @@ jobs:
 
           		// A click only counts once the server really opened the chest.
           		if (pending != null) {
-          			if (client.screen instanceof ContainerScreen) {
+          			if (client.gui.screen() instanceof Screen) {
           				record(client, pending);
           				pending = null;
           			} else if (--pendingTicks <= 0) {
@@ -237,8 +242,10 @@ jobs:
           			return;
           		}
           		Camera camera = client.gameRenderer.getCamera();
-          		Vec3 eye = camera.getPosition();
-          		Vec3 forward = Vec3.directionFromRotation(camera.getXRot(), camera.getYRot());
+          		Vec3 eye = camera.position();
+          		float pitch = camera.rotation().x;
+          		float yaw = camera.rotation().y;
+          		Vec3 forward = Vec3.directionFromRotation(pitch, yaw);
           		int width = graphics.guiWidth();
           		int height = graphics.guiHeight();
           		int white = ARGB.white(255);
@@ -473,3 +480,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: gh release create "build-${{ github.run_number }}-${{ github.run_attempt }}" build/libs/randymc-chests-1.0.0.jar --target "${{ github.sha }}" --title "RandyMC Chests (Build ${{ github.run_number }})" --notes "Minecraft 1.21.8, Fabric"
+
